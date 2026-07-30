@@ -96,6 +96,13 @@ def get_peft_model_state_dict(
         else:
             raise NotImplementedError
         to_return = {k: v for k, v in to_return.items() if (("lora_" in k and adapter_name in k) or ("bias" in k))}
+        if getattr(config, "use_oplora", False) and getattr(config, "save_hypernetwork", False):
+            # OP-LoRA training checkpoint: carry the hypernetwork state so training
+            # can be resumed exactly. Deployment checkpoints (default) omit it.
+            op_names = ("hypernetwork", "input_vector", "magnitude_vector_base")
+            for k in state_dict:
+                if any(f"{name}.{adapter_name}" in k for name in op_names):
+                    to_return[k] = state_dict[k]
         if config.peft_type == PeftType.ADALORA:
             rank_pattern = config.rank_pattern
             if rank_pattern is not None:
@@ -396,7 +403,23 @@ def set_peft_model_state_dict(
                     k = f"{k}.{adapter_name}"
                 peft_model_state_dict[k] = v
             else:
+                # OP-LoRA: re-insert the adapter name into hypernetwork keys,
+                # mirroring the parameter_prefix handling above.
+                for name in ("hypernetwork", "input_vector", "magnitude_vector_base"):
+                    marker = f"{name}."
+                    if marker in k:
+                        suffix = k.split(marker)[1]
+                        k = k.replace(marker + suffix, f"{name}.{adapter_name}." + suffix)
+                        break
                 peft_model_state_dict[k] = v
+
+        if getattr(config, "use_oplora", False) and not any("hypernetwork" in k for k in peft_model_state_dict):
+            warnings.warn(
+                "Loading a checkpoint without hypernetwork weights into a use_oplora=True config: the loaded "
+                "lora_A/lora_B values will be overwritten by the (freshly initialized) hypernetwork on the first "
+                "forward pass. To resume OP-LoRA training, save with save_hypernetwork=True; to run inference on "
+                "this checkpoint, load it with a standard LoraConfig (use_oplora=False) instead."
+            )
 
         if config.peft_type == PeftType.ADALORA:
             rank_pattern = config.rank_pattern

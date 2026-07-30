@@ -1,0 +1,11 @@
+# Training scripts were taken from diffusers at 0.31.0.dev0; pin close to that.
+diffusers>=0.31,<0.32
+accelerate
+transformers
+datasets
+scikit-learn
+tqdm
+# CMMD evaluation uses OpenAI CLIP:
+clip @ git+https://github.com/openai/CLIP.git
+# The method itself comes from the OP-LoRA peft fork:
+#   pip install -e ../oplora_peft

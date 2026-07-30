@@ -34,7 +34,7 @@ from .dora import DoraConv2dLayer, DoraConv3dLayer, DoraEmbeddingLayer, DoraLine
 
 class LoraLayer(BaseTunerLayer):
     # All names of layers that may contain (trainable) adapter weights
-    adapter_layer_names = ("lora_A", "lora_B", "lora_embedding_A", "lora_embedding_B")
+    adapter_layer_names = ("lora_A", "lora_B", "lora_embedding_A", "lora_embedding_B", "hypernetwork", "input_vector")
     # All names of other parameters that may contain adapter-related parameters
     other_param_names = ("r", "lora_alpha", "scaling", "lora_dropout")
 
@@ -46,6 +46,9 @@ class LoraLayer(BaseTunerLayer):
         self.lora_dropout = nn.ModuleDict({})
         self.lora_A = nn.ModuleDict({})
         self.lora_B = nn.ModuleDict({})
+        self.hypernetwork = nn.ModuleDict({})
+        self.input_vector = nn.ModuleDict({})
+        self.magnitude_vector_base = nn.ModuleDict({})
         # For Embedding layer
         self.lora_embedding_A = nn.ParameterDict({})
         self.lora_embedding_B = nn.ParameterDict({})
@@ -103,7 +106,8 @@ class LoraLayer(BaseTunerLayer):
         self.out_features = out_features
 
     def update_layer(
-        self, adapter_name, r, lora_alpha, lora_dropout, init_lora_weights, use_rslora, use_dora: bool = False
+        self, adapter_name, r, lora_alpha, lora_dropout, init_lora_weights, use_rslora, use_dora: bool = False,
+        use_oplora: bool = False, init_mode: str = "zero_init",
     ):
         # This code works for linear layers, override for other layer types
         if r <= 0:
@@ -117,7 +121,16 @@ class LoraLayer(BaseTunerLayer):
             lora_dropout_layer = nn.Identity()
 
         self.lora_dropout.update(nn.ModuleDict({adapter_name: lora_dropout_layer}))
-        # Actual trainable parameters
+        # Actual trainable parameters. With use_oplora, a hypernetwork predicts
+        # lora_A/lora_B from a learned embedding; the lora_A/lora_B modules
+        # become shells whose weights are overwritten each forward pass (kept so
+        # saving/merging works exactly as for standard LoRA).
+        if use_oplora:
+            hypernetwork = HypernetworkMLP(128, 32, [r * self.in_features, r * self.out_features], self.in_features, self.out_features, r , use_dora, init_mode=init_mode)
+            input_vector = torch.empty(1, 128).normal_(mean=0.0, std=0.1)
+            input_vector = nn.Parameter(input_vector)
+            self.hypernetwork[adapter_name] = hypernetwork
+            self.input_vector[adapter_name] = nn.ParameterList([input_vector])
         self.lora_A[adapter_name] = nn.Linear(self.in_features, r, bias=False)
         self.lora_B[adapter_name] = nn.Linear(r, self.out_features, bias=False)
         if use_rslora:
@@ -156,12 +169,21 @@ class LoraLayer(BaseTunerLayer):
             if init_lora_weights is True:
                 # initialize A the same way as the default for nn.Linear and B to zero
                 # https://github.com/microsoft/LoRA/blob/a0a92e0f26c067cf94747bdbf1ce73793fa44d19/loralib/layers.py#L124
-                nn.init.kaiming_uniform_(self.lora_A[adapter_name].weight, a=math.sqrt(5))
+                try:
+                    nn.init.kaiming_uniform_(self.lora_A[adapter_name].weight, a=math.sqrt(5))
+                except:
+                    pass
             elif init_lora_weights.lower() == "gaussian":
-                nn.init.normal_(self.lora_A[adapter_name].weight, std=1 / self.r[adapter_name])
+                try:
+                    nn.init.normal_(self.lora_A[adapter_name].weight, std=1 / self.r[adapter_name])
+                except:
+                    pass
             else:
                 raise ValueError(f"Unknown initialization {init_lora_weights=}")
-            nn.init.zeros_(self.lora_B[adapter_name].weight)
+            try:
+                nn.init.zeros_(self.lora_B[adapter_name].weight)
+            except:
+                pass
         if adapter_name in self.lora_embedding_A.keys():
             # Initialize A to zeros and B the same way as the default for nn.Embedding, see:
             # https://github.com/microsoft/LoRA/blob/4c0333854cb905966f8cc4e9a74068c1e507c7b7/loralib/layers.py#L59-L60
@@ -293,6 +315,10 @@ class LoraLayer(BaseTunerLayer):
             base_layer=self.get_base_layer(), lora_A=lora_A, lora_B=lora_B, scaling=scaling, place_on_cpu=place_on_cpu
         )
         self.lora_magnitude_vector[adapter_name] = dora_layer
+        if adapter_name in self.hypernetwork:
+            # OP-DoRA: the hypernetwork predicts an offset added to this frozen
+            # copy of the initial magnitude each forward pass.
+            self.magnitude_vector_base[adapter_name] = nn.ParameterList([nn.Parameter(dora_layer.weight.clone().detach())])
 
     def _cache_store(self, key: str, value: Any) -> None:
         self._caches[key] = value
@@ -396,6 +422,60 @@ class LoraLayer(BaseTunerLayer):
 #  Licensed under the MIT License (MIT). See LICENSE in the repo root for license information.
 #  ------------------------------------------------------------------------------------------
 
+class HypernetworkMLP(nn.Module):
+    def __init__(self, input_dim, hidden_dim, output_dims, in_features, out_features, r, use_dora, init_mode="zero_init"):
+        super(HypernetworkMLP, self).__init__()
+        # output_dims is a list of output dimensions for lora_A, lora_B, and magnitude_weights
+        self.mlp_common = nn.Sequential(
+            nn.Linear(input_dim, hidden_dim),
+            nn.ReLU(),
+        )
+        self.mlp_A = nn.Linear(hidden_dim, output_dims[0])
+        self.mlp_B = nn.Linear(hidden_dim, output_dims[1])
+        if use_dora:
+            self.mlp_C = nn.Linear(hidden_dim, out_features)
+        self.in_features = in_features
+        self.out_features = out_features
+        self.r = r
+        self.use_dora = use_dora
+        self.init_mode = init_mode
+
+        # Both modes enforce delta_W = 0 at initialization (the OP-LoRA analog
+        # of standard LoRA's zero-init of B):
+        # - zero_init: zero the B head (and C head for DoRA)
+        # - rescale: default head init; a learned scalar gate starting at 0
+        #   multiplies the generated B (and magnitude offset). Gate parameters
+        #   are named mlp_* so the tuner's prefix machinery trains them.
+        if init_mode == "zero_init":
+            self.mlp_A.bias.data.zero_()
+            self.mlp_B.weight.data.zero_()
+            self.mlp_B.bias.data.zero_()
+            if use_dora:
+                self.mlp_C.weight.data.zero_()
+                self.mlp_C.bias.data.zero_()
+        elif init_mode == "rescale":
+            self.mlp_rescale = nn.Parameter(torch.tensor(0.0))
+            if use_dora:
+                self.mlp_rescale_mag = nn.Parameter(torch.tensor(0.0))
+        else:
+            raise ValueError(f"Unknown init_mode {init_mode!r}; expected 'zero_init' or 'rescale'")
+
+    def forward(self, x):
+        common = self.mlp_common(x)
+        output_A = self.mlp_A(common)
+        output_B = self.mlp_B(common)
+        if self.init_mode == "rescale":
+            output_B = output_B * self.mlp_rescale
+        output_A = output_A.reshape(self.in_features,self.r)
+        output_B = output_B.reshape(self.r, self.out_features)
+        if self.use_dora:
+            output_C = self.mlp_C(common)
+            if self.init_mode == "rescale":
+                output_C = output_C * self.mlp_rescale_mag
+            output_C = output_C.reshape(self.out_features)
+            return output_A, output_B, output_C
+        else:
+            return output_A, output_B, None
 
 class Linear(nn.Module, LoraLayer):
     # Lora implemented in a dense layer
@@ -411,6 +491,8 @@ class Linear(nn.Module, LoraLayer):
         init_lora_weights: Union[bool, str] = True,
         use_rslora: bool = False,
         use_dora: bool = False,
+        use_oplora: bool = False,
+        init_mode: str = "zero_init",
         **kwargs,
     ) -> None:
         super().__init__()
@@ -426,6 +508,8 @@ class Linear(nn.Module, LoraLayer):
             init_lora_weights=init_lora_weights,
             use_rslora=use_rslora,
             use_dora=use_dora,
+            use_oplora=use_oplora,
+            init_mode=init_mode,
         )
         self.is_target_conv_1d_layer = is_target_conv_1d_layer
 
@@ -576,29 +660,66 @@ class Linear(nn.Module, LoraLayer):
             for active_adapter in self.active_adapters:
                 if active_adapter not in self.lora_A.keys():
                     continue
-                lora_A = self.lora_A[active_adapter]
-                lora_B = self.lora_B[active_adapter]
                 dropout = self.lora_dropout[active_adapter]
                 scaling = self.scaling[active_adapter]
-                x = x.to(lora_A.weight.dtype)
 
-                if not self.use_dora[active_adapter]:
-                    result = result + lora_B(lora_A(dropout(x))) * scaling
-                else:
-                    if isinstance(dropout, nn.Identity) or not self.training:
-                        base_result = result
+                if active_adapter in self.hypernetwork.keys():
+                    # OP-LoRA: generate A/B (and the magnitude offset for
+                    # OP-DoRA) from the hypernetwork. Gradients flow through
+                    # the generated tensors; the no_grad copies keep the
+                    # lora_A/lora_B shells in sync for saving and merging.
+                    hypernetwork = self.hypernetwork[active_adapter]
+                    in_vec = self.input_vector[active_adapter][0]
+                    lora_A, lora_B, magnitude_vector = hypernetwork(in_vec)
+                    with torch.no_grad():
+                        self.lora_A[active_adapter].weight.data.copy_(lora_A.T)
+                        self.lora_B[active_adapter].weight.data.copy_(lora_B.T)
+                        if self.use_dora[active_adapter]:
+                            magnitude_vector_updated = self.magnitude_vector_base[active_adapter][0] + magnitude_vector
+                            self.lora_magnitude_vector[active_adapter].weight.data.copy_(magnitude_vector_updated)
+                    x = x.to(lora_A.dtype)
+
+                    if not self.use_dora[active_adapter]:
+                        result = result + ((dropout(x.to(lora_A.dtype)) @ lora_A) @ lora_B) * scaling
                     else:
-                        x = dropout(x)
-                        base_result = None
+                        if isinstance(dropout, nn.Identity) or not self.training:
+                            base_result = result
+                        else:
+                            x = dropout(x)
+                            base_result = None
 
-                    result = result + self.lora_magnitude_vector[active_adapter](
-                        x,
-                        lora_A=lora_A,
-                        lora_B=lora_B,
-                        scaling=scaling,
-                        base_layer=self.get_base_layer(),
-                        base_result=base_result,
-                    )
+                        result = result + self.lora_magnitude_vector[active_adapter](
+                            x,
+                            lora_A=lora_A,
+                            lora_B=lora_B,
+                            magnitude_vector = magnitude_vector_updated,
+                            scaling=scaling,
+                            base_layer=self.get_base_layer(),
+                            base_result=base_result,
+                        )
+                else:
+                    # standard LoRA / DoRA
+                    lora_A = self.lora_A[active_adapter]
+                    lora_B = self.lora_B[active_adapter]
+                    x = x.to(lora_A.weight.dtype)
+
+                    if not self.use_dora[active_adapter]:
+                        result = result + lora_B(lora_A(dropout(x))) * scaling
+                    else:
+                        if isinstance(dropout, nn.Identity) or not self.training:
+                            base_result = result
+                        else:
+                            x = dropout(x)
+                            base_result = None
+
+                        result = result + self.lora_magnitude_vector[active_adapter](
+                            x,
+                            lora_A=lora_A,
+                            lora_B=lora_B,
+                            scaling=scaling,
+                            base_layer=self.get_base_layer(),
+                            base_result=base_result,
+                        )
 
             result = result.to(torch_result_dtype)
 
@@ -637,7 +758,7 @@ class Embedding(nn.Module, LoraLayer):
             use_dora=use_dora,
         )
 
-    def update_layer(self, adapter_name, r, lora_alpha, lora_dropout, init_lora_weights, use_rslora, use_dora):
+    def update_layer(self, adapter_name, r, lora_alpha, lora_dropout, init_lora_weights, use_rslora, use_dora, use_oplora=False, init_mode="zero_init"):
         if r <= 0:
             raise ValueError(f"`r` should be a positive integer value but the value passed is {r}")
 
@@ -889,7 +1010,7 @@ class _ConvNd(nn.Module, LoraLayer):
             use_dora=use_dora,
         )
 
-    def update_layer(self, adapter_name, r, lora_alpha, lora_dropout, init_lora_weights, use_rslora, use_dora):
+    def update_layer(self, adapter_name, r, lora_alpha, lora_dropout, init_lora_weights, use_rslora, use_dora, use_oplora=False, init_mode="zero_init"):
         if r <= 0:
             raise ValueError(f"`r` should be a positive integer value but the value passed is {r}")
 

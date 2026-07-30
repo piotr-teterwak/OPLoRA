@@ -60,19 +60,27 @@ class DoraLinearLayer(nn.Module):
 
         if place_on_cpu:
             weight_norm = weight_norm.to("cpu")
-        self.weight = nn.Parameter(weight_norm, requires_grad=True)
+        self.weight = nn.Parameter(weight_norm, requires_grad=False)
 
-    def forward(self, x, *, lora_A, lora_B, scaling, base_layer, base_result=None):
+    def forward(self, x, *, lora_A, lora_B, scaling, base_layer, base_result=None, magnitude_vector=None):
         """
         For DoRA, calculate the extra output from LoRA with DoRA applied. This should be added on top of the base layer
         output.
+
+        lora_A/lora_B are either nn.Linear modules (standard DoRA) or generated
+        tensors of shape (in, r) / (r, out) (OP-DoRA). magnitude_vector, when
+        given (OP-DoRA), replaces this layer's own magnitude parameter.
         """
         # Don't use `lora_weight = lora_B.weight @ lora_A.weight` because this causes errors with FSDP. Instead,
         # calculate the same but using forward.
-        x_eye = torch.eye(lora_A.weight.shape[1], device=lora_A.weight.device, dtype=x.dtype)
-        lora_weight = lora_B(lora_A(x_eye)).T
+        if isinstance(lora_A, nn.Module):
+            x_eye = torch.eye(lora_A.weight.shape[1], device=lora_A.weight.device, dtype=x.dtype)
+            lora_weight = lora_B(lora_A(x_eye)).T
+        else:
+            x_eye = torch.eye(lora_A.shape[0], device=lora_A.device, dtype=x.dtype)
+            lora_weight = ((x_eye @ lora_A) @ lora_B).T
 
-        magnitude = self.weight
+        magnitude = self.weight if magnitude_vector is None else magnitude_vector
         weight = dequantize_module_weight(base_layer)
         weight = weight.to(x.dtype)
         weight_norm = self.get_weight_norm(weight, lora_weight.detach(), scaling)
@@ -85,7 +93,10 @@ class DoraLinearLayer(nn.Module):
         weight_norm = weight_norm.detach()
         mag_norm_scale = (magnitude / weight_norm).view(1, -1)
 
-        lora_result = lora_B(lora_A(x))
+        if isinstance(lora_A, nn.Module):
+            lora_result = lora_B(lora_A(x))
+        else:
+            lora_result = (x @ lora_A) @ lora_B
 
         bias = None
         if base_result is not None:

@@ -300,6 +300,37 @@ class LoraConfig(PeftConfig):
             )
         },
     )
+    use_oplora: bool = field(
+        default=False,
+        metadata={
+            "help": (
+                "Enable OP-LoRA (Overparameterized Low-Rank Adaptation): a per-layer MLP hypernetwork predicts the "
+                "lora_A/lora_B matrices from a learned embedding at training time. The MLP is discarded at save time, "
+                "so checkpoints and inference cost are identical to standard LoRA at the same rank. Composes with "
+                "use_dora=True (OP-DoRA: a third head predicts a magnitude offset)."
+            )
+        },
+    )
+    save_hypernetwork: bool = field(
+        default=False,
+        metadata={
+            "help": (
+                "OP-LoRA: include the hypernetwork and input embedding in adapter checkpoints, producing a training "
+                "checkpoint that can be resumed exactly. The default (False) produces a deployment artifact with "
+                "standard lora_* keys only — the MLP is discarded and the checkpoint cannot resume OP-LoRA training."
+            )
+        },
+    )
+    init_mode: Literal["zero_init", "rescale"] = field(
+        default="zero_init",
+        metadata={
+            "help": (
+                "How OP-LoRA enforces delta_W = 0 at initialization. 'zero_init' zeroes the hypernetwork's B head "
+                "(and magnitude head with DoRA). 'rescale' keeps default head init and multiplies the generated B "
+                "(and magnitude offset) by a learned scalar gate initialized to 0."
+            )
+        },
+    )
     # Enables replicating layers in a model to expand it to a larger model.
     layer_replication: Optional[list[tuple[int, int]]] = field(
         default=None,

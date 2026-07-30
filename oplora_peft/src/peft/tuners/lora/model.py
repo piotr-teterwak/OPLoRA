@@ -199,6 +199,8 @@ class LoraModel(BaseTuner):
             "init_lora_weights": lora_config.init_lora_weights,
             "use_rslora": lora_config.use_rslora,
             "use_dora": lora_config.use_dora,
+            "use_oplora": lora_config.use_oplora,
+            "init_mode": lora_config.init_mode,
             "ephemeral_gpu_offload": lora_config.runtime_config.ephemeral_gpu_offload,
             "loaded_in_8bit": getattr(self.model, "is_loaded_in_8bit", False),
             "loaded_in_4bit": getattr(self.model, "is_loaded_in_4bit", False),
@@ -229,6 +231,8 @@ class LoraModel(BaseTuner):
                 init_lora_weights=lora_config.init_lora_weights,
                 use_rslora=lora_config.use_rslora,
                 use_dora=lora_config.use_dora,
+                use_oplora=lora_config.use_oplora,
+                init_mode=lora_config.init_mode,
             )
         else:
             new_module = self._create_new_module(lora_config, adapter_name, target, **kwargs)
@@ -281,6 +285,20 @@ class LoraModel(BaseTuner):
         for n, p in model.named_parameters():
             if self.prefix not in n:
                 p.requires_grad = False
+
+        # OP-LoRA adapters: the hypernetwork and its input embedding are the
+        # trainable parameters; the lora_A/lora_B modules are shells whose
+        # weights are overwritten by the hypernetwork each forward pass.
+        # (magnitude_vector_base stays frozen: OP-DoRA trains only the offset.)
+        for m in model.modules():
+            if isinstance(m, LoraLayer) and len(m.hypernetwork) > 0:
+                m.hypernetwork.requires_grad_(True)
+                m.input_vector.requires_grad_(True)
+                for adapter_name in m.hypernetwork.keys():
+                    if adapter_name in m.lora_A:
+                        m.lora_A[adapter_name].requires_grad_(False)
+                    if adapter_name in m.lora_B:
+                        m.lora_B[adapter_name].requires_grad_(False)
 
         for active_adapter in self.active_adapters:
             bias = self.peft_config[active_adapter].bias
