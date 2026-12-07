@@ -482,6 +482,10 @@ def parse_args(input_args=None):
         help="OP-LoRA: how delta_W = 0 is enforced at init.",
     )
     parser.add_argument(
+        "--oplora_hidden_dim", type=int, default=32,
+        help="OP-LoRA: hidden width of the per-layer hypernetwork MLP (paper uses 32 for SDXL).",
+    )
+    parser.add_argument(
         "--debug_loss",
         action="store_true",
         help="debug loss for each image, if filenames are available in the dataset",
@@ -702,6 +706,7 @@ def main(args):
         use_oplora=args.use_oplora,
         use_dora=args.use_dora,
         init_mode=args.init_mode,
+        oplora_hidden_dim=args.oplora_hidden_dim,
         target_modules=["to_k", "to_q", "to_v", "to_out.0"],
     )
 
@@ -717,6 +722,7 @@ def main(args):
             use_oplora=args.use_oplora,
             use_dora=args.use_dora,
             init_mode=args.init_mode,
+            oplora_hidden_dim=args.oplora_hidden_dim,
             target_modules=["q_proj", "k_proj", "v_proj", "out_proj"],
         )
         text_encoder_one.add_adapter(text_lora_config)
@@ -805,7 +811,7 @@ def main(args):
             models = [unet_]
             if args.train_text_encoder:
                 models.extend([text_encoder_one_, text_encoder_two_])
-            cast_training_params(models, dtype=torch.bfloat16)
+            cast_training_params(models, dtype=torch.float32)
 
     accelerator.register_save_state_pre_hook(save_model_hook)
     accelerator.register_load_state_pre_hook(load_model_hook)
@@ -831,7 +837,7 @@ def main(args):
         models = [unet]
         if args.train_text_encoder:
             models.extend([text_encoder_one, text_encoder_two])
-        cast_training_params(models, dtype=torch.bfloat16)
+        cast_training_params(models, dtype=torch.float32)
 
     # Use 8-bit Adam for lower memory usage or to fine-tune the model in 16GB GPUs
     if args.use_8bit_adam:

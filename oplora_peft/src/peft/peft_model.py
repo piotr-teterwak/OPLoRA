@@ -420,7 +420,13 @@ class PeftModel(PushToHubMixin, torch.nn.Module):
                     if peft_config.alpha_pattern:
                         peft_config.alpha_pattern = {key: 2 * val for key, val in peft_config.alpha_pattern.items()}
 
-                peft_config.save_pretrained(output_dir, auto_mapping_dict=auto_mapping_dict)
+                config_to_save = peft_config
+                if getattr(peft_config, "use_oplora", False) and not getattr(peft_config, "save_hypernetwork", False):
+                    # Deployment checkpoint: only lora_* weights are saved, so record it as a plain LoRA/DoRA
+                    # adapter; otherwise loading would rebuild a fresh hypernetwork and overwrite them.
+                    config_to_save = copy.deepcopy(peft_config)
+                    config_to_save.use_oplora = False
+                config_to_save.save_pretrained(output_dir, auto_mapping_dict=auto_mapping_dict)
             peft_config.inference_mode = inference_mode
 
     @classmethod

@@ -321,6 +321,14 @@ class LoraConfig(PeftConfig):
             )
         },
     )
+    oplora_hidden_dim: int = field(
+        default=32,
+        metadata={"help": "OP-LoRA: hidden width of the per-layer hypernetwork MLP (paper: 32; 4 for VL-BART)."},
+    )
+    oplora_input_dim: int = field(
+        default=128,
+        metadata={"help": "OP-LoRA: size of the learned input embedding fed to the hypernetwork."},
+    )
     init_mode: Literal["zero_init", "rescale"] = field(
         default="zero_init",
         metadata={

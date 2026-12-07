@@ -6,6 +6,9 @@
 # distribution of this software and related documentation without an express
 # license agreement from NVIDIA CORPORATION is strictly prohibited.
 
+# Usage: bash scripts/image/opdora.sh [num_gpus=1] [lr=1e-3] [input_std=0.1] [rank=128] [mlp_width=4]   (defaults: paper Table 10)
+set -- "${1:-1}" "${2:-1e-3}" "${3:-0.1}" "${4:-128}" "${5:-4}"
+
 task=multitask
 
 # or bart
@@ -34,7 +37,8 @@ feature=RN101
 lora_dim=$4
 
 project_name=bart_image_mlp_ablation
-run_name=opdora_loradim_${lora_dim}_lr_$2_$5
+hidden_dim=$5   # OP-DoRA MLP width (paper Table 10: 32 for OP-LoRA, 4 for OP-DoRA)
+run_name=opdora_loradim_${lora_dim}_lr_$2_${hidden_dim}
 output=snap/${folder_prefix}_${task}/$run_name
 
 
@@ -113,6 +117,6 @@ flock -u 200
     --run_name $run_name \
     --use_opdora \
     --input_std $3 \
-    --hypernetwork_hidden_dim $5
+    --hypernetwork_hidden_dim ${hidden_dim}
 
 

@@ -6,6 +6,9 @@
 # distribution of this software and related documentation without an express
 # license agreement from NVIDIA CORPORATION is strictly prohibited.
 
+# Usage: bash scripts/image/dora.sh [num_gpus=1] [lr=1e-3] [rank=128]   (defaults: paper Table 10)
+set -- "${1:-1}" "${2:-1e-3}" "${3:-128}"
+
 task=multitask
 
 # or bart

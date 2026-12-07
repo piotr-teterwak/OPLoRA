@@ -72,6 +72,12 @@ def get_peft_model_state_dict(
         model = getattr(model, "_orig_mod", model)
 
     config = model.peft_config[adapter_name]
+    if getattr(config, "use_oplora", False):
+        # OP-LoRA: refresh the lora_* shells from the hypernetwork so the checkpoint reflects the
+        # parameters after the last optimizer step (the shells are otherwise one step stale).
+        for module in model.modules():
+            if hasattr(module, "sync_oplora_weights") and len(getattr(module, "hypernetwork", {})) > 0:
+                module.sync_oplora_weights()  # in-place, so a state_dict passed in by the caller sees it too
     if state_dict is None:
         state_dict = model.state_dict()
 

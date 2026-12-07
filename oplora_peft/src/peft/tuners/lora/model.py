@@ -201,6 +201,8 @@ class LoraModel(BaseTuner):
             "use_dora": lora_config.use_dora,
             "use_oplora": lora_config.use_oplora,
             "init_mode": lora_config.init_mode,
+            "oplora_hidden_dim": lora_config.oplora_hidden_dim,
+            "oplora_input_dim": lora_config.oplora_input_dim,
             "ephemeral_gpu_offload": lora_config.runtime_config.ephemeral_gpu_offload,
             "loaded_in_8bit": getattr(self.model, "is_loaded_in_8bit", False),
             "loaded_in_4bit": getattr(self.model, "is_loaded_in_4bit", False),
@@ -233,9 +235,16 @@ class LoraModel(BaseTuner):
                 use_dora=lora_config.use_dora,
                 use_oplora=lora_config.use_oplora,
                 init_mode=lora_config.init_mode,
+                oplora_hidden_dim=lora_config.oplora_hidden_dim,
+                oplora_input_dim=lora_config.oplora_input_dim,
             )
         else:
             new_module = self._create_new_module(lora_config, adapter_name, target, **kwargs)
+            if lora_config.use_oplora and adapter_name not in getattr(new_module, "hypernetwork", {}):
+                raise ValueError(
+                    f"OP-LoRA is only implemented for (non-quantized) nn.Linear layers; '{target_name}' is "
+                    f"{type(target).__name__}. Remove it from target_modules or set use_oplora=False."
+                )
             if adapter_name not in self.active_adapters:
                 # adding an additional adapter: it is not automatically trainable
                 new_module.requires_grad_(False)
@@ -299,6 +308,10 @@ class LoraModel(BaseTuner):
                         m.lora_A[adapter_name].requires_grad_(False)
                     if adapter_name in m.lora_B:
                         m.lora_B[adapter_name].requires_grad_(False)
+                    # OP-DoRA: the magnitude comes from magnitude_vector_base + hypernetwork offset; the
+                    # DoRA module's own weight is a shell (unused params break DDP and waste optimizer state).
+                    if adapter_name in m.lora_magnitude_vector:
+                        m.lora_magnitude_vector[adapter_name].weight.requires_grad_(False)
 
         for active_adapter in self.active_adapters:
             bias = self.peft_config[active_adapter].bias

@@ -6,6 +6,9 @@
 # distribution of this software and related documentation without an express
 # license agreement from NVIDIA CORPORATION is strictly prohibited.
 
+# Usage: bash scripts/image/lora.sh [num_gpus=1] [lr=1e-3] [rank=128]   (defaults: paper Table 10)
+set -- "${1:-1}" "${2:-1e-3}" "${3:-128}"
+
 task=multitask
 
 # or bart
@@ -111,6 +114,8 @@ flock -u 200
     --project_name $project_name \
     --run_name $run_name \
     --use_lora \
+    --lora_alpha 128 \
+    --lora_dropout 0.0 \
     --use_single_lora \
 
 

@@ -62,6 +62,7 @@ def train(
         lora_dropout: float = 0.05,
         lora_target_modules: List[str] = None,
         input_std: float = 0.01,
+        hypernetwork_hidden_dim: int = 32,  # OP-LoRA / OP-DoRA MLP width (paper: 32)
         use_sgd_projection: bool = False,  # OP-SAdamW: ScaledAdamW-style gradient projection into the MLP backward
         init_mode: str = "zero_init",  # 'zero_init' or 'rescale'; paper Table 3 OP-DoRA used 'rescale'
         # bottleneck adapter hyperparams
@@ -251,6 +252,8 @@ def train(
             lora_dropout=lora_dropout,
             use_sgd_projection=use_sgd_projection,
             init_mode=init_mode,
+            input_std=input_std,
+            hypernetwork_hidden_dim=hypernetwork_hidden_dim,
             bias="none",
             task_type="CAUSAL_LM",
         )
@@ -260,6 +263,7 @@ def train(
             lora_alpha=lora_alpha,
             input_std=input_std,
             init_mode=init_mode,
+            hypernetwork_hidden_dim=hypernetwork_hidden_dim,
             target_modules=target_modules,
             lora_dropout=lora_dropout,
             bias="none",

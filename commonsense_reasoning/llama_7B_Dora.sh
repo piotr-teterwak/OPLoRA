@@ -14,7 +14,7 @@ echo $4
 echo $5
 echo $6
 
-ipython  -i  finetune.py  -- \
+python finetune.py \
     --base_model 'yahma/llama-7b-hf' \
     --data_path 'commonsense_170k.json' \
     --output_dir $3 \

@@ -107,7 +107,7 @@ class LoraLayer(BaseTunerLayer):
 
     def update_layer(
         self, adapter_name, r, lora_alpha, lora_dropout, init_lora_weights, use_rslora, use_dora: bool = False,
-        use_oplora: bool = False, init_mode: str = "zero_init",
+        use_oplora: bool = False, init_mode: str = "zero_init", oplora_hidden_dim: int = 32, oplora_input_dim: int = 128,
     ):
         # This code works for linear layers, override for other layer types
         if r <= 0:
@@ -126,8 +126,11 @@ class LoraLayer(BaseTunerLayer):
         # become shells whose weights are overwritten each forward pass (kept so
         # saving/merging works exactly as for standard LoRA).
         if use_oplora:
-            hypernetwork = HypernetworkMLP(128, 32, [r * self.in_features, r * self.out_features], self.in_features, self.out_features, r , use_dora, init_mode=init_mode)
-            input_vector = torch.empty(1, 128).normal_(mean=0.0, std=0.1)
+            hypernetwork = HypernetworkMLP(
+                oplora_input_dim, oplora_hidden_dim, [r * self.in_features, r * self.out_features],
+                self.in_features, self.out_features, r, use_dora, init_mode=init_mode,
+            )
+            input_vector = torch.empty(1, oplora_input_dim).normal_(mean=0.0, std=0.1)
             input_vector = nn.Parameter(input_vector)
             self.hypernetwork[adapter_name] = hypernetwork
             self.input_vector[adapter_name] = nn.ParameterList([input_vector])
@@ -320,6 +323,22 @@ class LoraLayer(BaseTunerLayer):
             # copy of the initial magnitude each forward pass.
             self.magnitude_vector_base[adapter_name] = nn.ParameterList([nn.Parameter(dora_layer.weight.clone().detach())])
 
+    @torch.no_grad()
+    def sync_oplora_weights(self) -> None:
+        """OP-LoRA: write the hypernetwork's current A/B (and DoRA magnitude) into the lora_* shells.
+
+        The shells are otherwise only refreshed during forward, so after the last optimizer step they lag
+        one update behind. Called automatically by get_peft_model_state_dict and before merging.
+        """
+        for adapter_name, hypernetwork in self.hypernetwork.items():
+            lora_A, lora_B, magnitude = hypernetwork(self.input_vector[adapter_name][0])
+            self.lora_A[adapter_name].weight.data.copy_(lora_A.T)
+            self.lora_B[adapter_name].weight.data.copy_(lora_B.T)
+            if self.use_dora.get(adapter_name, False):
+                self.lora_magnitude_vector[adapter_name].weight.data.copy_(
+                    self.magnitude_vector_base[adapter_name][0] + magnitude
+                )
+
     def _cache_store(self, key: str, value: Any) -> None:
         self._caches[key] = value
 
@@ -493,6 +512,8 @@ class Linear(nn.Module, LoraLayer):
         use_dora: bool = False,
         use_oplora: bool = False,
         init_mode: str = "zero_init",
+        oplora_hidden_dim: int = 32,
+        oplora_input_dim: int = 128,
         **kwargs,
     ) -> None:
         super().__init__()
@@ -510,6 +531,8 @@ class Linear(nn.Module, LoraLayer):
             use_dora=use_dora,
             use_oplora=use_oplora,
             init_mode=init_mode,
+            oplora_hidden_dim=oplora_hidden_dim,
+            oplora_input_dim=oplora_input_dim,
         )
         self.is_target_conv_1d_layer = is_target_conv_1d_layer
 
@@ -526,6 +549,7 @@ class Linear(nn.Module, LoraLayer):
                 The list of adapter names that should be merged. If None, all active adapters will be merged. Defaults
                 to `None`.
         """
+        self.sync_oplora_weights()
         adapter_names = check_adapters_to_merge(self, adapter_names)
         if not adapter_names:
             # no adapter to merge
@@ -671,11 +695,13 @@ class Linear(nn.Module, LoraLayer):
                     hypernetwork = self.hypernetwork[active_adapter]
                     in_vec = self.input_vector[active_adapter][0]
                     lora_A, lora_B, magnitude_vector = hypernetwork(in_vec)
+                    if self.use_dora[active_adapter]:
+                        # Kept outside no_grad so the magnitude head (mlp_C) is trained.
+                        magnitude_vector_updated = self.magnitude_vector_base[active_adapter][0] + magnitude_vector
                     with torch.no_grad():
                         self.lora_A[active_adapter].weight.data.copy_(lora_A.T)
                         self.lora_B[active_adapter].weight.data.copy_(lora_B.T)
                         if self.use_dora[active_adapter]:
-                            magnitude_vector_updated = self.magnitude_vector_base[active_adapter][0] + magnitude_vector
                             self.lora_magnitude_vector[active_adapter].weight.data.copy_(magnitude_vector_updated)
                     x = x.to(lora_A.dtype)
 
@@ -758,7 +784,7 @@ class Embedding(nn.Module, LoraLayer):
             use_dora=use_dora,
         )
 
-    def update_layer(self, adapter_name, r, lora_alpha, lora_dropout, init_lora_weights, use_rslora, use_dora, use_oplora=False, init_mode="zero_init"):
+    def update_layer(self, adapter_name, r, lora_alpha, lora_dropout, init_lora_weights, use_rslora, use_dora, use_oplora=False, init_mode="zero_init", **kwargs):
         if r <= 0:
             raise ValueError(f"`r` should be a positive integer value but the value passed is {r}")
 
@@ -1010,7 +1036,7 @@ class _ConvNd(nn.Module, LoraLayer):
             use_dora=use_dora,
         )
 
-    def update_layer(self, adapter_name, r, lora_alpha, lora_dropout, init_lora_weights, use_rslora, use_dora, use_oplora=False, init_mode="zero_init"):
+    def update_layer(self, adapter_name, r, lora_alpha, lora_dropout, init_lora_weights, use_rslora, use_dora, use_oplora=False, init_mode="zero_init", **kwargs):
         if r <= 0:
             raise ValueError(f"`r` should be a positive integer value but the value passed is {r}")
 

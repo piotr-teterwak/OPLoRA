@@ -680,6 +680,10 @@ def parse_args(input_args=None):
         choices=["zero_init", "rescale"],
         help="OP-LoRA: how delta_W = 0 is enforced at init.",
     )
+    parser.add_argument(
+        "--oplora_hidden_dim", type=int, default=32,
+        help="OP-LoRA: hidden width of the per-layer hypernetwork MLP (paper uses 32 for SDXL).",
+    )
 
     if input_args is not None:
         args = parser.parse_args(input_args)
@@ -1202,6 +1206,7 @@ def main(args):
         use_dora=args.use_dora,
         use_oplora=args.use_oplora,
         init_mode=args.init_mode,
+        oplora_hidden_dim=args.oplora_hidden_dim,
         lora_alpha=args.rank,
         init_lora_weights="gaussian",
         target_modules=["to_k", "to_q", "to_v", "to_out.0"],
@@ -1216,6 +1221,7 @@ def main(args):
             use_dora=args.use_dora,
             use_oplora=args.use_oplora,
             init_mode=args.init_mode,
+            oplora_hidden_dim=args.oplora_hidden_dim,
             lora_alpha=args.rank,
             init_lora_weights="gaussian",
             target_modules=["q_proj", "k_proj", "v_proj", "out_proj"],

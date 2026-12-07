@@ -302,7 +302,8 @@ class OPDoraLinear(DoraLinear_simple):
             lora_B_size = (self.lora_r, self.out_features)
             self.lora_A = output_A.reshape(lora_A_size)
             self.lora_B = output_B.reshape(lora_B_size)
-            self.magnitude_weights = output_C.reshape(-1)
+            # One magnitude offset per output row, matching weight_m's (out, 1) shape.
+            self.magnitude_weights = output_C.reshape(-1, 1)
 
     def forward(self, input: torch.Tensor) -> torch.Tensor:
         self.generate_lora_parameters()
@@ -499,6 +500,7 @@ class TrainerBase(object):
             config.lora_config = LoraConfig()
             config.lora_config.lora_dim = args.lora_dim
             config.lora_config.lora_alpha = args.lora_alpha
+            config.lora_config.lora_dropout = args.lora_dropout
             config.lora_config.tasks = tasks
             config.lora_config.use_single_lora = args.use_single_lora
 
@@ -706,8 +708,14 @@ class TrainerBase(object):
                                 replace_m = DoraLinear(m = p, lora_r= self.args.lora_dim, lora_dropout= 0.0, device=self.model.device)
                             setattr(father_module,n[idx+1:],replace_m)
                             if self.args.use_opdora:
+                                # Train only the hypernetwork, its input embedding and the bias (as for DoRA).
+                                # The base weight (weight_v) and base magnitude (weight_m) stay frozen.
                                 for p in replace_m.parameters():
-                                    p.requires_grad=True
+                                    p.requires_grad = False
+                                replace_m.hypernetwork.requires_grad_(True)
+                                replace_m.input_vector.requires_grad = True
+                                if replace_m.bias is not None:
+                                    replace_m.bias.requires_grad = True
                             else:
                                 replace_m.weight_m.requires_grad = True
                                 replace_m.weight_v.requires_grad = False

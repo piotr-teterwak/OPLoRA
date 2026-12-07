@@ -6,6 +6,9 @@
 # distribution of this software and related documentation without an express
 # license agreement from NVIDIA CORPORATION is strictly prohibited.
 
+# Usage: bash scripts/image/oplora.sh [num_gpus=1] [lr=1e-3] [input_std=0.1] [rank=128] [mlp_width=32]   (defaults: paper Table 10)
+set -- "${1:-1}" "${2:-1e-3}" "${3:-0.1}" "${4:-128}" "${5:-32}"
+
 task=multitask
 
 # or bart
@@ -32,9 +35,10 @@ feature=RN101
 
 
 lora_dim=$4
+hidden_dim=$5   # OP-LoRA MLP width (paper Table 10: 32 for OP-LoRA, 4 for OP-DoRA)
 
 project_name=bart_image_dbg
-run_name=oplora_loradim_${lora_dim}_lr_$2_std_$3
+run_name=oplora_loradim_${lora_dim}_lr_$2_std_$3_width_${hidden_dim}
 output=snap/${folder_prefix}_${task}/$run_name
 
 
@@ -112,5 +116,6 @@ flock -u 200
     --run_name $run_name \
     --use_oplora \
     --input_std $3 \
+    --hypernetwork_hidden_dim ${hidden_dim}
 
 

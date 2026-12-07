@@ -134,7 +134,8 @@ class OPLoraConfig(PeftConfig):
         },
     )
     hypernetwork_input_dim: int = field(default=128, metadata={"help": "Input dimension for hypernetwork MLP"})
-    hypernetwork_hidden_dim: int = field(default=16, metadata={"help": "Hidden dimension for hypernetwork MLP"})
+    hypernetwork_hidden_dim: int = field(default=32, metadata={"help": "Hidden dimension for hypernetwork MLP (paper: 32)"})
+    input_std: float = field(default=0.01, metadata={"help": "Std of the learned hypernetwork input embedding at init"})
     use_sgd_projection: bool = field(
         default=False,
         metadata={"help": "OP-SAdamW: precondition gradients of the generated A/B with (BB^T+eps)^-1 and (A^TA+eps)^-1 before they enter the MLP backward pass"},
@@ -182,6 +183,7 @@ class OPLoraModel(torch.nn.Module):
             and not is_hf_device_map_available,
             "hypernetwork_input_dim": self.peft_config.hypernetwork_input_dim,
             "hypernetwork_hidden_dim": self.peft_config.hypernetwork_hidden_dim,
+            "input_std": self.peft_config.input_std,
             "use_sgd_projection": self.peft_config.use_sgd_projection,
             "init_mode": self.peft_config.init_mode,
         }
@@ -245,7 +247,7 @@ class OPLoraModel(torch.nn.Module):
 
     def _set_adapter_layers(self, enabled=True):
         for module in self.model.modules():
-            if isinstance(module, LoraLayer):
+            if isinstance(module, OPLoraLayer):
                 module.disable_adapters = False if enabled else True
 
     def enable_adapter_layers(self):
@@ -310,11 +312,12 @@ class OPLoraLinear(nn.Linear, OPLoraLayer):
         hypernetwork_hidden_dim: int = 256,
         use_sgd_projection: bool = False,
         init_mode: str = "zero_init",
+        input_std: float = 0.01,
         **kwargs,
     ):
         nn.Linear.__init__(self, in_features, out_features, **kwargs)
         self.hypernetwork = HypernetworkMLPSplit(hypernetwork_input_dim, hypernetwork_hidden_dim, (r * in_features, r * out_features), init_mode=init_mode)
-        input_vector = torch.empty(1,hypernetwork_input_dim).normal_(mean=0.0, std=0.01)
+        input_vector = torch.empty(1,hypernetwork_input_dim).normal_(mean=0.0, std=input_std)
         self.input_vector = nn.Parameter(input_vector)
         self.use_sgd_projection = use_sgd_projection
         OPLoraLayer.__init__(self, r=r, lora_alpha=lora_alpha, lora_dropout=lora_dropout, merge_weights=merge_weights,

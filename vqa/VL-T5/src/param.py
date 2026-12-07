@@ -225,6 +225,7 @@ def parse_args(parse=True, **optional_kwargs):
     parser.add_argument('--use_lora', action="store_true")
     parser.add_argument('--lora_dim', type=int, default=4)
     parser.add_argument('--lora_alpha', type=float, default=32)
+    parser.add_argument('--lora_dropout', type=float, default=0.1)
     parser.add_argument('--use_single_lora', action="store_true")
 
     # Inference
